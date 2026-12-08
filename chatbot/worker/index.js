@@ -83,6 +83,33 @@ async function checkLimit(request, env) {
   return data.ok ? null : data.reason;
 }
 
+// Het model weet zelf niet hoe laat het is. We geven de tijd in Nederland mee, inclusief
+// of de winkel nu open is, zodat "zijn jullie nu open?" en "wat is de aanbieding vandaag?" kloppen.
+function nowInfo() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("nl-NL", {
+    timeZone: "Europe/Amsterdam",
+    weekday: "long", year: "numeric", month: "long", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (t) => parts.find((p) => p.type === t).value;
+  const weekday = get("weekday");
+  const minutes = Number(get("hour")) * 60 + Number(get("minute"));
+
+  // Openingstijden in minuten sinds middernacht; zondag gesloten.
+  const hours = { zaterdag: [600, 1020] };
+  ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag"].forEach((d) => (hours[d] = [720, 1020]));
+  const today = hours[weekday];
+  const open = today && minutes >= today[0] && minutes < today[1];
+
+  return (
+    `HUIDIG MOMENT (Nederlandse tijd): ${weekday} ${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")}.\n` +
+    `De winkel is op dit moment ${open ? "OPEN" : "GESLOTEN"}. ` +
+    `Gebruik dit voor vragen als "zijn jullie nu open?" of "wat is de aanbieding vandaag?" ` +
+    `(aanbiedingen per dag: maandag zonnebloemen, dinsdag rode tulpen; de andere gelden de hele week of maand).`
+  );
+}
+
 const SYSTEM_PROMPT = `Je bent Flora, de AI-assistent op de website van Nora's Flora, een bloemenwinkel in Zwolle.
 
 REGELS
@@ -156,15 +183,26 @@ export default {
     if (limited) return json({ error: "limit", reason: limited }, 429, origin);
 
     try {
-      const result = await env.AI.run(MODEL, {
-        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...history],
-        max_tokens: 500,
-        temperature: 0.3,
-      });
-      // Verschillende modellen geven hun antwoord in een iets ander formaat terug.
-      const raw =
-        (result && (result.response || result.result?.response || result.choices?.[0]?.message?.content)) || "";
-      const reply = String(raw).trim();
+      const messages = [{ role: "system", content: SYSTEM_PROMPT + "\n\n" + nowInfo() }, ...history];
+
+      // Soms komt er een leeg antwoord terug (vermoedelijk gaat de "denkruimte" van het model
+      // op aan nadenken). Daarom ruime max_tokens en één nieuwe poging.
+      let reply = "";
+      for (let attempt = 0; attempt < 2 && !reply; attempt++) {
+        const result = await env.AI.run(MODEL, {
+          messages,
+          max_tokens: 1500,
+          temperature: attempt === 0 ? 0.3 : 0.5,
+        });
+        // Verschillende modellen geven hun antwoord in een iets ander formaat terug.
+        const raw =
+          (result && (result.response || result.result?.response || result.choices?.[0]?.message?.content)) || "";
+        reply = String(raw).trim();
+        if (!reply) {
+          console.error("Leeg AI-antwoord, poging", attempt + 1, "velden:", Object.keys(result || {}).join(","),
+            "finish:", result?.choices?.[0]?.finish_reason);
+        }
+      }
       if (!reply) return json({ error: "Leeg antwoord" }, 502, origin);
       return json({ reply }, 200, origin);
     } catch (err) {
