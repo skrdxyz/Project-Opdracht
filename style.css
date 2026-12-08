@@ -1,0 +1,22 @@
+body{
+    background-color: rgb(69, 89, 59);
+}
+
+.MainLogo{
+    width: 200px;
+    display: flex;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+p, h1{
+    color: white;
+    font-family: sans-serif;
+}
+
+h1{
+    width: 260px;
+    display: flex;
+    margin-left: auto;
+    margin-right: auto;
+}
